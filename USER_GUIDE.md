@@ -26,6 +26,8 @@ On first launch, `vim.pack` will prompt to clone and install the configured plug
 | `neovim/nvim-lspconfig` | Default server configurations for Neovim's built-in LSP client |
 | `stevearc/conform.nvim` | Code formatting with external formatters and LSP fallback |
 | `Kurren123/mssql.nvim` | Microsoft SQL Server client, LSP, & query runner (on-demand) |
+| `3rd/image.nvim` | Terminal image rendering (`kitty` backend + `magick_cli`) for notebook plots & image files |
+| `zchown/nvim-ipynb` | Edit & execute Jupyter notebooks (`.ipynb`) as plain Python (`# %%`) via `jupytext` & `jupyter console` |
 
 ### Managing Plugins (`vim.pack`)
 - **Update plugins:** Run `:PackUpdate` (opens a review buffer; `:w` to confirm updates or `:q` to cancel, then `:restart`).
@@ -49,6 +51,9 @@ On Arch Linux with `yay`, you can install everything at once using the included 
 - `fd` — Optional, speeds up file finding in `fzf-lua`
 - `tree-sitter` (`tree-sitter-cli`) + a C compiler (`gcc` or `clang`) — Required by `nvim-treesitter` to compile syntax parsers
 - `leaf` (`leaf-markdown-viewer`) — Rich terminal Markdown viewer used by `<Leader>?` / `:Keybinds` (falls back to a native floating Markdown buffer if not installed)
+- `jupytext` — Required by `nvim-ipynb` to convert `.ipynb` ↔ `# %%` Python (`uv tool install jupytext`)
+- `jupyter` (`jupyter-core` + `jupyter-console` + `ipykernel`) — Required by `nvim-ipynb` to run notebook kernels (`uv tool install --with jupyter-console --with ipykernel jupyter-core`)
+- `imagemagick` (`magick` / `convert`) — Required by `image.nvim` (`magick_cli` processor) to render matplotlib plots and image files (`sudo pacman -S imagemagick`)
 
 ### Language Servers & Formatters
 | Language | Treesitter Parser | LSP Server Binary | Formatter Binary | Notes |
@@ -234,6 +239,25 @@ Auto-saves (`:update`) and runs the current file in a **floating terminal** by d
 | `<Leader>rv` | Normal | Toggle runner output between **floating window** and **bottom split** (`:RunLayout`) |
 | `q` / `<Esc>` | Runner (Normal) | Close the runner output window (auto-enters Normal mode when process exits) |
 
+### Jupyter Notebooks (`nvim-ipynb` + `image.nvim`)
+Opening any `.ipynb` file converts it to an editable Python buffer delimited by `# %%` cell markers via `jupytext` and converts it back on `:w`. Executing a cell shows output in a floating window (`q` / `<Esc>` to close) and inline below the current cell on cursor hold. Matplotlib plots render via `image.nvim` (`kitty` graphics protocol). Cell navigation is remapped to `]j` / `[j` so `gitsigns` keeps `]c` / `[c`.
+
+| Keybind | Context | Action |
+|---|---|---|
+| `<Leader>rc` | `.ipynb` buffer | Run current cell (`:JupyterRunCell`) |
+| `<Leader>ra` | `.ipynb` buffer | Run all cells sequentially (`:JupyterRunAll`) |
+| `<Leader>ru` | `.ipynb` buffer | Run cells from top through current cell (`:JupyterRunAbove`) |
+| `<Leader>ro` | `.ipynb` buffer | Toggle output window for current cell (`:JupyterToggleOutput`) |
+| `<Leader>rh` | `.ipynb` buffer | Close output window (`:JupyterCloseOutput`) |
+| `<Leader>rl` | `.ipynb` / Output | Toggle output window between **70% float** and **bottom split** (`:JupyterOutputLayout`) |
+| `<Leader>ri` | `.ipynb` buffer | Toggle bordered inline cell output on/off (`:JupyterToggleInline`) |
+| `<Leader>rx` | `.ipynb` buffer | Clear all cached & visible cell outputs (`:JupyterClearOutput`) |
+| `]j` / `[j` | `.ipynb` buffer | Jump to next / previous cell (`:JupyterNextCell` / `:JupyterPrevCell`) |
+| `<Leader>rk` | `.ipynb` buffer | Start Jupyter kernel (`:JupyterStartKernel`) |
+| `<Leader>rK` | `.ipynb` buffer | Stop Jupyter kernel (`:JupyterStopKernel`) |
+| `<Leader>rR` | `.ipynb` buffer | Restart Jupyter kernel (`:JupyterRestartKernel`) |
+| `q` / `<Esc>` | Output float | Close the floating output window |
+
 ### SQL Server (`mssql.nvim` — On-Demand)
 `mssql.nvim` is **off by default** so non-MSSQL `.sql` files/projects (Postgres, SQLite, MySQL, etc.) are unaffected.
 Activate it either:
@@ -277,6 +301,9 @@ Once activated, `:MSSQL <Command>` and the `<Leader>m` keymaps become available.
 - `:Keybinds` — Open `USER_GUIDE.md` in `leaf` inside a floating window at the Keybindings section (falls back to native Markdown float if `leaf` is not installed)
 - `:NvimTreeLayout` — Switch `nvim-tree` between left sidebar and floating window (`<Leader>nv`)
 - `:RunFile` / `:RunLayout` — Run the current file or toggle runner output between floating window and bottom split
+- `:IpynbKernels` / `:IpynbKernel <name>` — List available Jupyter kernelspecs or switch the current notebook's kernel
+- `:JupyterRestartKernel` — Restart the current notebook's Jupyter kernel
+- `:ImageReport` — Print `image.nvim` backend/processor diagnostics
 - `:GitDiffHunk` — Show floating git diff for the current hunk or a `<line1>,<line2>` range
 - `:MssqlStart` / `:MssqlStop` — Manually start or stop `mssql.nvim` for the current session
 - `:MssqlResultsLayout` — Toggle `dv` query results between floating window and bottom split

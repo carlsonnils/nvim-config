@@ -195,8 +195,12 @@ vim.pack.add({
     'https://github.com/lewis6991/gitsigns.nvim.git',
     'https://github.com/nvim-treesitter/nvim-treesitter.git',
     'https://github.com/neovim/nvim-lspconfig.git',
+    { src = 'https://github.com/saghen/blink.cmp.git', version = vim.version.range('1.*') },
+    'https://github.com/rafamadriz/friendly-snippets.git',
     'https://github.com/stevearc/conform.nvim.git',
     'https://github.com/Kurren123/mssql.nvim.git',
+    'https://github.com/3rd/image.nvim.git',
+    'https://github.com/zchown/nvim-ipynb.git',
 })
 
 vim.api.nvim_create_user_command('PackUpdate', function()
@@ -216,6 +220,645 @@ vim.keymap.set('n', '<Leader>cl', '<Cmd>colorscheme kanagawa-lotus<CR>', { desc 
 -- ICONS
 require('mini.icons').setup()
 MiniIcons.mock_nvim_web_devicons()
+
+
+-- JUPYTER (nvim-ipynb + image.nvim)
+if vim.fn.executable('magick') == 1 or vim.fn.executable('convert') == 1 then
+    local ok_img, image = pcall(require, 'image')
+    if ok_img then
+        pcall(image.setup, {
+            backend = 'kitty',
+            processor = 'magick_cli',
+            integrations = {
+                markdown = { enabled = false },
+                asciidoc = { enabled = false },
+                neorg = { enabled = false },
+                rst = { enabled = false },
+                typst = { enabled = false },
+                html = { enabled = false },
+                css = { enabled = false },
+            },
+            max_height_window_percentage = 50,
+            hijack_file_patterns = { '*.png', '*.jpg', '*.jpeg', '*.gif', '*.webp', '*.avif' },
+        })
+    end
+end
+
+-- Work around upstream nvim-ipynb bug where floating non-image outputs leave the float buffer empty,
+-- add rounded inline borders, 70% float height, and float/split layout toggle (<Leader>rl).
+local ok_ipynb_out, ipynb_output = pcall(require, 'ipynb.output')
+local ok_ipynb_state, ipynb_state = pcall(require, 'ipynb.state')
+local jupyter_output_layout = 'float' -- default 'float' (70% height); toggle to 'split' with <Leader>rl / :JupyterOutputLayout
+local jupyter_last_output = nil
+local toggle_jupyter_output_layout
+
+if ok_ipynb_out and ok_ipynb_state and not ipynb_output._text_float_patched then
+    ipynb_output._text_float_patched = true
+    local orig_display = ipynb_output.display
+
+    local function has_image_marker(lines)
+        for _, line in ipairs(lines or {}) do
+            if
+                line:match('^__NVIM_PNG__:.+$')
+                or line:match('^data:image/png;base64,')
+                or line:match('^data:image/jpeg;base64,')
+                or line:match('^iVBORw0KGgo')
+                or line:match('^/9j/')
+            then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function apply_jupyter_output_layout(bufnr, cell, oinfo, is_image)
+        if not (oinfo and oinfo.bufnr and vim.api.nvim_buf_is_valid(oinfo.bufnr)) then
+            return
+        end
+        local out_buf = oinfo.bufnr
+        local win = oinfo.win_id
+        local win_valid = win and vim.api.nvim_win_is_valid(win)
+        local is_float = win_valid and (vim.api.nvim_win_get_config(win).relative ~= '')
+
+        if jupyter_output_layout == 'float' then
+            local width = math.max(50, math.floor(vim.o.columns * 0.8))
+            local height = math.max(12, math.floor(vim.o.lines * 0.7))
+            local float_cfg = {
+                relative = 'editor',
+                width = width,
+                height = height,
+                row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1),
+                col = math.max(0, math.floor((vim.o.columns - width) / 2)),
+                style = 'minimal',
+                border = 'rounded',
+                title = ' Cell Output (<Leader>rl float/split | q/<Esc> close) ',
+                title_pos = 'center',
+            }
+            if win_valid and is_float then
+                vim.api.nvim_win_set_config(win, float_cfg)
+            else
+                vim.bo[out_buf].bufhidden = 'hide'
+                if win_valid then
+                    pcall(vim.api.nvim_win_close, win, true)
+                end
+                win = vim.api.nvim_open_win(out_buf, true, float_cfg)
+                vim.bo[out_buf].bufhidden = 'wipe'
+                oinfo.win_id = win
+                oinfo.type = 'float'
+            end
+            vim.wo[win].winbar = ''
+        else
+            if not (win_valid and not is_float) then
+                vim.bo[out_buf].bufhidden = 'hide'
+                if win_valid then
+                    pcall(vim.api.nvim_win_close, win, true)
+                end
+                local split_h = math.max(12, math.floor(vim.o.lines * 0.35))
+                vim.cmd('botright ' .. split_h .. 'split')
+                win = vim.api.nvim_get_current_win()
+                vim.api.nvim_win_set_buf(win, out_buf)
+                vim.bo[out_buf].bufhidden = 'wipe'
+                oinfo.win_id = win
+                oinfo.type = 'split'
+            end
+            vim.wo[win].winbar = '%#Comment# Cell Output (<Leader>rl float/split | q/<Esc> close)%*'
+        end
+
+        vim.wo[win].wrap = true
+        vim.wo[win].linebreak = true
+        vim.wo[win].cursorline = true
+
+        local function close_out()
+            if oinfo.win_id and vim.api.nvim_win_is_valid(oinfo.win_id) then
+                pcall(vim.api.nvim_win_close, oinfo.win_id, true)
+            end
+        end
+        vim.keymap.set('n', 'q', close_out, { buffer = out_buf, nowait = true, silent = true, desc = 'Close cell output' })
+        vim.keymap.set('n', '<Esc>', close_out, { buffer = out_buf, nowait = true, silent = true, desc = 'Close cell output' })
+        vim.keymap.set('n', '<Leader>rl', function()
+            if toggle_jupyter_output_layout then
+                toggle_jupyter_output_layout()
+            end
+        end, { buffer = out_buf, nowait = true, silent = true, desc = 'Toggle Jupyter output layout (float/split)' })
+
+        jupyter_last_output = { bufnr = bufnr, cell = cell, oinfo = oinfo, is_image = is_image == true }
+    end
+
+    toggle_jupyter_output_layout = function()
+        jupyter_output_layout = (jupyter_output_layout == 'float') and 'split' or 'float'
+        if
+            jupyter_last_output
+            and jupyter_last_output.oinfo
+            and jupyter_last_output.oinfo.win_id
+            and vim.api.nvim_win_is_valid(jupyter_last_output.oinfo.win_id)
+            and jupyter_last_output.oinfo.bufnr
+            and vim.api.nvim_buf_is_valid(jupyter_last_output.oinfo.bufnr)
+        then
+            apply_jupyter_output_layout(
+                jupyter_last_output.bufnr,
+                jupyter_last_output.cell,
+                jupyter_last_output.oinfo,
+                jupyter_last_output.is_image
+            )
+        else
+            vim.notify('Jupyter output layout set to: ' .. jupyter_output_layout, vim.log.levels.INFO)
+        end
+    end
+
+    local function render_bordered_inline(bufnr, cell, lines)
+        ipynb_state.cell_outputs[bufnr] = ipynb_state.cell_outputs[bufnr] or {}
+        ipynb_state.cell_outputs[bufnr][cell.id] = lines
+
+        if vim.api.nvim_buf_is_valid(bufnr) and vim.b[bufnr].ipynb_inline_enabled == false then
+            return
+        end
+
+        if not ipynb_state.ns_inline then
+            ipynb_state.ns_inline = vim.api.nvim_create_namespace('ipynb_inline_output')
+        end
+        vim.api.nvim_buf_clear_namespace(bufnr, ipynb_state.ns_inline, 0, -1)
+
+        local display_lines = (lines and #lines > 0) and lines or { '[no output]' }
+        local win_w = vim.api.nvim_win_get_width(0)
+        local max_inner = math.max(24, win_w - 8)
+        local inner_w = 24
+        for _, l in ipairs(display_lines) do
+            inner_w = math.max(inner_w, math.min(max_inner, vim.fn.strdisplaywidth(l)))
+        end
+
+        local title = '─ Output '
+        local top = '╭' .. title .. string.rep('─', math.max(1, inner_w + 2 - vim.fn.strdisplaywidth(title))) .. '╮'
+        local bottom = '╰' .. string.rep('─', inner_w + 2) .. '╯'
+
+        local virt = {
+            { { top, 'FloatBorder' } },
+        }
+        for _, l in ipairs(display_lines) do
+            local w = vim.fn.strdisplaywidth(l)
+            local pad = string.rep(' ', math.max(0, inner_w - w))
+            virt[#virt + 1] = {
+                { '│ ', 'FloatBorder' },
+                { l .. pad, 'Normal' },
+                { ' │', 'FloatBorder' },
+            }
+        end
+        virt[#virt + 1] = { { bottom, 'FloatBorder' } }
+
+        local max_row = math.max(0, vim.api.nvim_buf_line_count(bufnr) - 1)
+        local row = math.min(max_row, math.max(0, cell.end_line - 1))
+        vim.api.nvim_buf_set_extmark(bufnr, ipynb_state.ns_inline, row, 0, {
+            virt_lines = virt,
+            virt_lines_above = false,
+        })
+        ipynb_state.last_inline_cell[bufnr] = cell.id
+    end
+
+    ipynb_output.display = function(bufnr, cell, lines, inline)
+        if inline then
+            render_bordered_inline(bufnr, cell, lines)
+            return
+        end
+
+        local prev_info = ipynb_state.outputs[bufnr] and ipynb_state.outputs[bufnr][cell.id]
+        local prev_buf = prev_info and prev_info.bufnr
+        local prev_tick = (prev_buf and vim.api.nvim_buf_is_valid(prev_buf)) and vim.api.nvim_buf_get_changedtick(prev_buf) or nil
+
+        orig_display(bufnr, cell, lines, false)
+
+        local is_image = has_image_marker(lines)
+        local oinfo = ipynb_state.outputs[bufnr] and ipynb_state.outputs[bufnr][cell.id]
+        local out_buf = oinfo and oinfo.bufnr
+        if not (out_buf and vim.api.nvim_buf_is_valid(out_buf)) then
+            return
+        end
+
+        apply_jupyter_output_layout(bufnr, cell, oinfo, is_image)
+
+        if is_image then
+            return
+        end
+
+        local untouched = false
+        if out_buf == prev_buf then
+            untouched = (vim.api.nvim_buf_get_changedtick(out_buf) == prev_tick)
+        else
+            local existing = vim.api.nvim_buf_get_lines(out_buf, 0, -1, false)
+            untouched = (#existing == 1 and existing[1] == '')
+        end
+
+        if untouched then
+            local display_lines = (lines and #lines > 0) and lines or { '[no output]' }
+            vim.bo[out_buf].modifiable = true
+            vim.api.nvim_buf_set_lines(out_buf, 0, -1, false, display_lines)
+            vim.bo[out_buf].modifiable = false
+        end
+    end
+end
+
+-- Work around Linux 4095-byte PTY canonical line limit in nvim-ipynb's kernel.lua:
+-- write the cell runner script to a temp file and send a short exec(open(...)) line over the PTY.
+local ok_ipynb_kernel, ipynb_kernel = pcall(require, 'ipynb.kernel')
+if ok_ipynb_kernel and ok_ipynb_state and not ipynb_kernel._pty_tempfile_patched then
+    ipynb_kernel._pty_tempfile_patched = true
+
+    local function build_runner_script(code, token, tmp_path)
+        local code_b64 = vim.base64.encode(code or '')
+        return table.concat({
+            ('__NVIM_TOKEN = %q'):format(token),
+            ('__NVIM_CODE_B64 = %q'):format(code_b64),
+            ('__NVIM_TMP_PATH = %q'):format(tmp_path),
+            [[
+import ast, base64, os, sys, traceback
+
+def __nv_install_matplotlib_show_hook():
+    try:
+        import tempfile
+        import matplotlib.pyplot as plt
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+    except Exception:
+        return
+    if getattr(plt.show, "_nvim_ipynb_hooked", False):
+        return
+
+    def __nv_pick_best_fig():
+        try:
+            fignums = list(plt.get_fignums())
+        except Exception:
+            fignums = []
+        figs = []
+        for n in fignums:
+            try:
+                figs.append(plt.figure(n))
+            except Exception:
+                pass
+        if not figs:
+            try:
+                return plt.gcf()
+            except Exception:
+                return None
+        best, best_s = None, -1
+        for fig in figs:
+            s = 0
+            try:
+                axes = fig.get_axes()
+            except Exception:
+                axes = []
+            for ax in axes:
+                for attr in ("lines", "collections", "patches", "images", "texts", "containers"):
+                    try:
+                        s += len(getattr(ax, attr, []))
+                    except Exception:
+                        pass
+            if axes and s == 0:
+                s = 1
+            if s > best_s:
+                best, best_s = fig, s
+        return best or figs[-1]
+
+    def __nv_show(*args, **kwargs):
+        fig = __nv_pick_best_fig()
+        if fig is None:
+            return
+        try:
+            canvas = FigureCanvasAgg(fig)
+            canvas.draw()
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".png") as f:
+                path = f.name
+            canvas.print_png(path)
+            print("__NVIM_PNG__:" + path)
+        except Exception:
+            pass
+
+    __nv_show._nvim_ipynb_hooked = True
+    plt.show = __nv_show
+
+__nv_install_matplotlib_show_hook()
+
+try:
+    __NVIM_CODE = base64.b64decode(__NVIM_CODE_B64).decode("utf-8")
+    tree = ast.parse(__NVIM_CODE, mode="exec")
+    __nv_last_value = None
+    if tree.body and isinstance(tree.body[-1], ast.Expr):
+        last_expr = tree.body[-1]
+        tree.body[-1] = ast.Assign(
+            targets=[ast.Name(id="__nv_last_value", ctx=ast.Store())],
+            value=last_expr.value,
+        )
+        ast.fix_missing_locations(tree)
+    exec(compile(tree, "<ipynb-cell>", "exec"), globals())
+
+    def __nv_is_mpl_obj(x):
+        try:
+            import matplotlib.figure, matplotlib.axes
+            if isinstance(x, (matplotlib.figure.Figure, matplotlib.axes.Axes)):
+                return True
+        except Exception:
+            return False
+        if isinstance(x, (list, tuple, set)):
+            return any(__nv_is_mpl_obj(i) for i in x)
+        if isinstance(x, dict):
+            return any(__nv_is_mpl_obj(k) or __nv_is_mpl_obj(v) for k, v in x.items())
+        return False
+
+    if "__nv_last_value" in globals() and __nv_last_value is not None:
+        if not __nv_is_mpl_obj(__nv_last_value):
+            print(repr(__nv_last_value))
+except Exception as __nv_exc:
+    traceback.print_exc(file=sys.stdout)
+    if isinstance(__nv_exc, NameError):
+        print("Hint: a variable or import from an earlier cell may not have been run yet (<Leader>ra run all, <Leader>ru run above).")
+finally:
+    try:
+        os.unlink(__NVIM_TMP_PATH)
+    except Exception:
+        pass
+    sys.stdout.flush()
+    print("__NVIM_SENTINEL__:" + __NVIM_TOKEN, flush=True)
+]],
+        }, '\n')
+    end
+
+    local function patch_kernel_mt(k)
+        local mt = k and getmetatable(k)
+        if not mt or mt._pty_tempfile_patched then
+            return
+        end
+        mt._pty_tempfile_patched = true
+
+        local orig_process_output = mt.process_output
+        mt.process_output = function(self, raw, token)
+            local lines = orig_process_output(self, raw, token)
+            local cleaned = {}
+            for _, line in ipairs(lines or {}) do
+                local skip = line:match('^exec%(open%(')
+                    or line:match('^Python %d+%.%d+%.%d+ %(')
+                    or line:match("^Type 'copyright', 'credits' or 'license' for more information$")
+                    or line:match('^IPython %d+%.%d+')
+                    or line:match('^Tip: ')
+                    or line:match('^Jupyter console %d+%.%d+')
+                    or line:match('^%[IPKernelApp%] WARNING |')
+                    or line:match('^%d+%.%d+s %- Debugger warning:')
+                    or line:match('^%d+%.%d+s %- make the debugger miss breakpoints')
+                    or line:match('^%d+%.%d+s %- to python to disable frozen modules')
+                    or line:match('^%d+%.%d+s %- Note: Debugging will proceed')
+                if not skip then
+                    if not (line == '' and #cleaned == 0) then
+                        cleaned[#cleaned + 1] = line
+                    end
+                end
+            end
+            while #cleaned > 0 and cleaned[#cleaned] == '' do
+                table.remove(cleaned)
+            end
+            return cleaned
+        end
+
+        mt.maybe_start_next = function(self)
+            if self.busy or #self.queue == 0 or not self.running then
+                return
+            end
+            self.busy = true
+            self.current = table.remove(self.queue, 1)
+            self.raw_buffer = ''
+
+            if self._timeout_timer then
+                self._timeout_timer:stop()
+                self._timeout_timer:close()
+                self._timeout_timer = nil
+            end
+
+            self._timeout_timer = vim.uv.new_timer()
+            self._timeout_timer:start(30000, 0, function()
+                vim.schedule(function()
+                    if self.busy and self.current then
+                        local before = (self.raw_buffer or ''):gsub('\r\n', '\n'):gsub('\r', '\n')
+                        self:finish_current(before)
+                    end
+                end)
+            end)
+
+            local tmp_path = vim.fn.tempname() .. '.py'
+            local script = build_runner_script(self.current.code, self.current.token, tmp_path)
+            vim.fn.writefile(vim.split(script, '\n', { plain = true }), tmp_path)
+            local cmd = string.format('exec(open(%q, encoding="utf-8").read(), globals())\n', tmp_path)
+            vim.fn.chansend(self.job_id, cmd)
+        end
+    end
+
+    local orig_get_or_create = ipynb_kernel.get_or_create
+    ipynb_kernel.get_or_create = function(bufnr)
+        local k = orig_get_or_create(bufnr)
+        if k then
+            patch_kernel_mt(k)
+        end
+        return k
+    end
+
+    local orig_start = ipynb_kernel.start
+    ipynb_kernel.start = function(bufnr)
+        orig_start(bufnr)
+        local k = ipynb_state.kernels and ipynb_state.kernels[bufnr]
+        if k then
+            patch_kernel_mt(k)
+        end
+    end
+end
+
+-- Fix run_all_cells cursor bug (float steals window 0 focus) and add run_cells_above (<Leader>ru)
+local ok_ipynb_mod, ipynb_mod = pcall(require, 'ipynb')
+local ok_ipynb_cell, ipynb_cell = pcall(require, 'ipynb.cell')
+if ok_ipynb_cell and not ipynb_cell._update_signs_patched then
+    ipynb_cell._update_signs_patched = true
+    local orig_update_signs = ipynb_cell.update_signs
+    ipynb_cell.update_signs = function(bufnr)
+        local target = (bufnr == nil or bufnr == 0) and vim.api.nvim_get_current_buf() or bufnr
+        if not vim.api.nvim_buf_is_valid(target) then
+            return
+        end
+        return orig_update_signs(target)
+    end
+end
+if ok_ipynb_mod and ok_ipynb_cell and ok_ipynb_kernel and ok_ipynb_out then
+    local function run_cells_range(bufnr, cells, done_msg)
+        if not cells or #cells == 0 then
+            vim.notify('No cells to run', vim.log.levels.WARN)
+            return
+        end
+        local k = ipynb_kernel.get_or_create(bufnr)
+        if not k then
+            return
+        end
+
+        local nb_win = vim.api.nvim_get_current_win()
+        local i = 1
+        local function run_next()
+            if i > #cells then
+                vim.notify(done_msg, vim.log.levels.INFO)
+                return
+            end
+            local c = cells[i]
+            if vim.api.nvim_win_is_valid(nb_win) and vim.api.nvim_win_get_buf(nb_win) == bufnr then
+                local line_count = vim.api.nvim_buf_line_count(bufnr)
+                local target_line = math.max(1, math.min(c.start_line, line_count))
+                pcall(vim.api.nvim_win_set_cursor, nb_win, { target_line, 0 })
+            end
+
+            k:execute(c:get_content(), function(out)
+                if out and #out > 0 then
+                    ipynb_output.display(bufnr, c, out, true)
+                end
+                i = i + 1
+                run_next()
+            end)
+        end
+
+        run_next()
+    end
+
+    ipynb_mod.run_all_cells = function()
+        local bufnr = vim.api.nvim_get_current_buf()
+        local cells = ipynb_cell.parse_cells(bufnr)
+        run_cells_range(bufnr, cells, 'All cells done')
+    end
+
+    ipynb_mod.run_cells_above = function()
+        local bufnr = vim.api.nvim_get_current_buf()
+        local cells = ipynb_cell.parse_cells(bufnr)
+        local cur_line = vim.fn.line('.')
+        local subset = {}
+        for _, c in ipairs(cells) do
+            if c.start_line <= cur_line then
+                subset[#subset + 1] = c
+            else
+                break
+            end
+        end
+        run_cells_range(bufnr, subset, string.format('Ran %d cell(s) through current cell', #subset))
+    end
+
+    ipynb_mod.toggle_inline = function()
+        local bufnr = vim.api.nvim_get_current_buf()
+        local enable = (vim.b[bufnr].ipynb_inline_enabled == false)
+        vim.b[bufnr].ipynb_inline_enabled = enable
+        if not enable then
+            ipynb_output.hide_all_inline(bufnr)
+            vim.notify('Jupyter inline output: hidden', vim.log.levels.INFO)
+        else
+            local current_cell = ipynb_cell.get_current_cell(bufnr)
+            if current_cell then
+                ipynb_output.show_inline(bufnr, current_cell)
+            end
+            vim.notify('Jupyter inline output: shown', vim.log.levels.INFO)
+        end
+    end
+
+    ipynb_mod.clear_outputs = function()
+        local bufnr = vim.api.nvim_get_current_buf()
+        if not vim.b[bufnr].jupyter_notebook and jupyter_last_output and jupyter_last_output.bufnr then
+            bufnr = jupyter_last_output.bufnr
+        end
+        ipynb_output.hide_all_inline(bufnr)
+        local outs = ipynb_state.outputs and ipynb_state.outputs[bufnr]
+        if outs then
+            for _, oinfo in pairs(outs) do
+                if oinfo.win_id and vim.api.nvim_win_is_valid(oinfo.win_id) then
+                    pcall(vim.api.nvim_win_close, oinfo.win_id, true)
+                end
+            end
+            ipynb_state.outputs[bufnr] = nil
+        end
+        if ipynb_state.cell_outputs then
+            ipynb_state.cell_outputs[bufnr] = nil
+        end
+        if ipynb_state.last_inline_cell then
+            ipynb_state.last_inline_cell[bufnr] = nil
+        end
+        if jupyter_last_output and jupyter_last_output.bufnr == bufnr then
+            jupyter_last_output = nil
+        end
+        vim.notify('Cleared Jupyter cell outputs', vim.log.levels.INFO)
+    end
+
+    ipynb_mod.toggle_output_layout = function()
+        if toggle_jupyter_output_layout then
+            toggle_jupyter_output_layout()
+        end
+    end
+
+    vim.api.nvim_create_user_command('JupyterRunAbove', function()
+        ipynb_mod.run_cells_above()
+    end, { desc = 'Run all Jupyter cells from top through current cell' })
+    vim.api.nvim_create_user_command('JupyterToggleInline', function()
+        ipynb_mod.toggle_inline()
+    end, { desc = 'Toggle inline Jupyter cell output for current buffer' })
+    vim.api.nvim_create_user_command('JupyterClearOutput', function()
+        ipynb_mod.clear_outputs()
+    end, { desc = 'Clear all cached and visible Jupyter outputs for current buffer' })
+    vim.api.nvim_create_user_command('JupyterOutputLayout', function()
+        ipynb_mod.toggle_output_layout()
+    end, { desc = 'Toggle Jupyter output window between float and split' })
+end
+
+local function apply_jupyter_highlights()
+    vim.api.nvim_set_hl(0, 'JupyterCell', { link = 'Function' })
+    vim.api.nvim_set_hl(0, 'JupyterInlineOutput', { link = 'CursorLine' })
+end
+apply_jupyter_highlights()
+vim.api.nvim_create_autocmd('ColorScheme', {
+    desc = 'Keep nvim-ipynb highlights aligned with active colorscheme',
+    callback = apply_jupyter_highlights,
+})
+
+vim.api.nvim_create_autocmd('FileType', {
+    desc = 'Remap nvim-ipynb cell navigation to ]j/[j so gitsigns keeps ]c/[c',
+    pattern = { 'python', 'ipynb' },
+    callback = function(ev)
+        if not vim.b[ev.buf].jupyter_notebook then
+            return
+        end
+        local ok_ipynb, ipynb = pcall(require, 'ipynb')
+        if not ok_ipynb then
+            return
+        end
+        local opts = function(desc)
+            return { buffer = ev.buf, silent = true, desc = desc }
+        end
+
+        vim.keymap.set('n', ']j', ipynb.next_cell, opts('Next Jupyter cell'))
+        vim.keymap.set('n', '[j', ipynb.prev_cell, opts('Previous Jupyter cell'))
+        if ipynb.run_cells_above then
+            vim.keymap.set('n', '<Leader>ru', ipynb.run_cells_above, opts('Run cells from top through current cell'))
+        end
+        if ipynb.toggle_inline then
+            vim.keymap.set('n', '<Leader>ri', ipynb.toggle_inline, opts('Toggle inline cell output'))
+        end
+        if ipynb.clear_outputs then
+            vim.keymap.set('n', '<Leader>rx', ipynb.clear_outputs, opts('Clear all cell outputs'))
+        end
+        if ipynb.toggle_output_layout then
+            vim.keymap.set('n', '<Leader>rl', ipynb.toggle_output_layout, opts('Toggle Jupyter output layout (float/split)'))
+        end
+
+        local ok_gs, gs = pcall(require, 'gitsigns')
+        if ok_gs then
+            vim.keymap.set('n', ']c', function()
+                if vim.wo.diff then
+                    vim.cmd.normal({ ']c', bang = true })
+                else
+                    gs.nav_hunk('next', { target = 'all' })
+                end
+            end, opts('Next git hunk'))
+            vim.keymap.set('n', '[c', function()
+                if vim.wo.diff then
+                    vim.cmd.normal({ '[c', bang = true })
+                else
+                    gs.nav_hunk('prev', { target = 'all' })
+                end
+            end, opts('Previous git hunk'))
+        end
+    end,
+})
+
 
 
 -- OIL FILE BROWSER
@@ -594,9 +1237,34 @@ vim.api.nvim_create_autocmd('FileType', {
 })
 
 
--- LSP (completions disabled everywhere except manual <C-Space> in mssql_ls)
-local no_cmp_capabilities = vim.lsp.protocol.make_client_capabilities()
-no_cmp_capabilities.textDocument.completion = nil
+-- AUTOCOMPLETE (blink.cmp)
+local blink = require('blink.cmp')
+blink.setup({
+    keymap = { preset = 'default' },
+    appearance = {
+        nerd_font_variant = 'mono',
+    },
+    completion = {
+        documentation = {
+            auto_show = true,
+            auto_show_delay_ms = 200,
+            window = { border = 'rounded' },
+        },
+        menu = {
+            border = 'rounded',
+        },
+    },
+    sources = {
+        default = { 'lsp', 'path', 'snippets', 'buffer' },
+    },
+    fuzzy = {
+        implementation = 'prefer_rust_with_warning',
+    },
+})
+
+
+-- LSP
+local lsp_capabilities = blink.get_lsp_capabilities()
 
 local lsp_servers = {
     'biome',         -- JavaScript / TypeScript (linting & formatting)
@@ -609,7 +1277,7 @@ local lsp_servers = {
     'clangd',        -- C / C++
 }
 for _, server in ipairs(lsp_servers) do
-    vim.lsp.config(server, { capabilities = no_cmp_capabilities })
+    vim.lsp.config(server, { capabilities = lsp_capabilities })
 end
 vim.lsp.enable(lsp_servers)
 
@@ -735,7 +1403,7 @@ local function strip_vim_nil(val)
 end
 
 vim.api.nvim_create_autocmd('LspAttach', {
-    desc = 'Configure buffer LSP keymaps (manual <C-Space> completion for mssql_ls only)',
+    desc = 'Configure buffer LSP keymaps and mssql_ls nil workaround',
     callback = function(ev)
         local client = vim.lsp.get_client_by_id(ev.data.client_id)
         local opts = function(desc)
@@ -744,7 +1412,7 @@ vim.api.nvim_create_autocmd('LspAttach', {
 
         if client and client.name == 'mssql_ls' then
             -- MicrosoftSqlToolsServiceLayer serializes null fields (sortText, documentation, etc.)
-            -- as JSON null (vim.NIL), which crashes Neovim 0.12's vim.lsp.completion sorter.
+            -- as JSON null (vim.NIL), which can break Lua LSP completion sorters/consumers.
             if not client._mssql_nil_patched then
                 client._mssql_nil_patched = true
                 local orig_rpc_request = client.rpc.request
@@ -758,24 +1426,6 @@ vim.api.nvim_create_autocmd('LspAttach', {
                     return orig_rpc_request(method, params, cb, ...)
                 end
             end
-
-            vim.lsp.completion.enable(true, client.id, ev.buf, { autotrigger = false })
-            local function trigger_mssql_completion()
-                if vim.fn.pumvisible() ~= 0 then
-                    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<C-e>', true, false, true), 'n', false)
-                    vim.schedule(function()
-                        vim.lsp.completion.get()
-                    end)
-                else
-                    vim.lsp.completion.get()
-                end
-            end
-            vim.keymap.set('i', '<C-Space>', trigger_mssql_completion, opts('MSSQL object suggestions'))
-            vim.keymap.set('i', '<C-@>', trigger_mssql_completion, opts('MSSQL object suggestions'))
-            vim.keymap.set('i', '<C-l>', trigger_mssql_completion, opts('MSSQL object suggestions'))
-        elseif client then
-            client.server_capabilities.completionProvider = nil
-            vim.lsp.completion.enable(false, client.id, ev.buf)
         end
         vim.bo[ev.buf].omnifunc = ''
 
@@ -793,18 +1443,6 @@ vim.api.nvim_create_autocmd('LspAttach', {
         vim.keymap.set('n', '<Leader>rn', vim.lsp.buf.rename, opts('Rename symbol'))
         vim.keymap.set({ 'n', 'x' }, '<Leader>ca', vim.lsp.buf.code_action, opts('Code action'))
         vim.keymap.set('n', '<Leader>d', vim.diagnostic.open_float, opts('Line diagnostics'))
-    end,
-})
-
-vim.api.nvim_create_autocmd('LspDetach', {
-    desc = 'Remove MSSQL <C-Space> completion keymap when mssql_ls detaches',
-    callback = function(ev)
-        local client = vim.lsp.get_client_by_id(ev.data.client_id)
-        if client and client.name == 'mssql_ls' then
-            pcall(vim.keymap.del, 'i', '<C-Space>', { buffer = ev.buf })
-            pcall(vim.keymap.del, 'i', '<C-@>', { buffer = ev.buf })
-            pcall(vim.keymap.del, 'i', '<C-l>', { buffer = ev.buf })
-        end
     end,
 })
 
@@ -1842,6 +2480,10 @@ end
 
 local function run_current_file()
     local src_buf = vim.api.nvim_get_current_buf()
+    if vim.b[src_buf].jupyter_notebook then
+        vim.notify('Use <Leader>rc (run cell) or <Leader>ra (run all) for Jupyter notebooks', vim.log.levels.INFO)
+        return
+    end
     local file = vim.api.nvim_buf_get_name(src_buf)
     if vim.bo[src_buf].buftype ~= '' or file == '' then
         vim.notify('Current buffer is not a file on disk', vim.log.levels.WARN)
