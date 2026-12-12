@@ -216,6 +216,12 @@ vim.keymap.set('n', '<Leader>cw', '<Cmd>colorscheme kanagawa-wave<CR>', { desc =
 vim.keymap.set('n', '<Leader>cd', '<Cmd>colorscheme kanagawa-dragon<CR>', { desc = 'Theme: Kanagawa Dragon' })
 vim.keymap.set('n', '<Leader>cl', '<Cmd>colorscheme kanagawa-lotus<CR>', { desc = 'Theme: Kanagawa Lotus' })
 
+-- Uncomment to make background transparent
+vim.api.nvim_set_hl(0, "Normal", { bg = "none" })
+vim.api.nvim_set_hl(0, "NormalFloat", { bg = "none" })
+vim.api.nvim_set_hl(0, "FloatBorder", { bg = "none" })
+vim.api.nvim_set_hl(0, "Pmenu", { bg = "none" })
+
 
 -- ICONS
 require('mini.icons').setup()
